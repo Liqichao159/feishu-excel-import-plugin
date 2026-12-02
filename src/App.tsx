@@ -158,8 +158,8 @@ export default function App() {
 
   const [bases, setBases] = useState<IBaseInfo[]>([])
   const [baseToken, setBaseToken] = useState('')
-  const [tables, setTables] = useState<ITableMeta[]>(PREVIEW_TABLES)
-  const [tableId, setTableId] = useState('demo')
+  const [tables, setTables] = useState<ITableMeta[]>(preview ? PREVIEW_TABLES : [])
+  const [tableId, setTableId] = useState(preview ? 'demo' : '')
   const [fields, setFields] = useState<IFieldMeta[]>(PREVIEW_FIELDS)
   const [ctx, setCtx] = useState<BitableContext | null>(null)
 
@@ -214,7 +214,10 @@ export default function App() {
           setFields(loaded.fields)
           setConfiguring(false)
         } catch (caught) {
-          if (alive) setError(`加载数据源失败：${caught instanceof Error ? caught.message : String(caught)}`)
+          if (alive) {
+            setError(`加载数据源失败：${caught instanceof Error ? caught.message : String(caught)}，请重新选择数据源。`)
+            setConfiguring(true)
+          }
         }
       }
       if (alive) setBooted(true)
@@ -470,6 +473,8 @@ export default function App() {
         {preview && <span className="badge badge-warn">本地预览模式</span>}
       </header>
 
+      {error && <p className="error">{error}</p>}
+
       <section className="card">
         <div className="card-title"><span className="step">1</span>选择目标数据表</div>
         <select value={tableId} onChange={(event) => setTableId(event.target.value)}>
@@ -591,7 +596,6 @@ export default function App() {
             <div className="progress"><div style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} /></div>
           )}
           {result && <p className="success">{result}</p>}
-          {error && <p className="error">{error}</p>}
         </section>
       )}
     </div>
