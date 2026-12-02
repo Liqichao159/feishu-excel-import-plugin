@@ -12,6 +12,7 @@ import {
   readConfig,
   saveConfig,
   type BitableContext,
+  type SavedField,
 } from './appPlugin'
 import './App.css'
 
@@ -179,6 +180,7 @@ export default function App() {
   const [fields, setFields] = useState<IFieldMeta[]>(preview ? PREVIEW_FIELDS : [])
   const [ctx, setCtx] = useState<BitableContext | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
+  const [bindWarning, setBindWarning] = useState('')
 
   const [saving, setSaving] = useState(false)
   const [booted, setBooted] = useState(false)
@@ -215,6 +217,11 @@ export default function App() {
       if (!alive) return
 
       if (saved) {
+        // 先用配置态保存的真实字段填充界面；这些字段来自用户选择的数据表，绝不会是演示字段。
+        if (saved.fields.length > 0) setFields(saved.fields as unknown as IFieldMeta[])
+        setTableId(saved.tableId)
+        setConfiguring(false)
+
         // 运行态：全局 bitable 已由飞书绑定到配置时选中的表格，绝不调用 workspace.*。
         try {
           const loaded = await loadBoundBitable(saved.tableId)
@@ -224,13 +231,18 @@ export default function App() {
           setTableId(loaded.tableId)
           setFields(loaded.fields)
           setLoadFailed(false)
-          setConfiguring(false)
+          setBindWarning('')
         } catch (caught) {
-          if (alive) {
+          if (!alive) return
+          const message = caught instanceof Error ? caught.message : String(caught)
+          if (saved.fields.length > 0) {
+            // 字段仍可显示与映射，但写入通道不可用，明确提示。
+            setBindWarning(`无法连接实时数据表：${message}。当前显示的是添加时保存的真实字段，修复连接后才能执行导入。`)
+            setLoadFailed(false)
+          } else {
             setFields([])
             setLoadFailed(true)
-            setError(caught instanceof Error ? caught.message : String(caught))
-            setConfiguring(false)
+            setError(message)
           }
         }
       } else {
@@ -358,26 +370,48 @@ export default function App() {
     }
     setSaving(true)
     try {
-      const ok = await saveConfig({ baseToken, tableId })
+      // 配置态有权限读取真实字段；确保把所选数据表的字段一起写进配置长期保存。
+      let fieldsToSave = fields
+      if (fieldsToSave.length === 0) {
+        fieldsToSave = await listFieldsInBase(baseToken, tableId)
+        setFields(fieldsToSave)
+      }
+      const ok = await saveConfig({
+        baseToken,
+        tableId,
+        fields: fieldsToSave.map((field) => ({
+          id: field.id,
+          name: field.name,
+          type: Number(field.type),
+          isPrimary: Boolean(field.isPrimary),
+          property: field.property,
+        })) as SavedField[],
+      })
       if (!ok) throw new Error('飞书拒绝了配置保存')
       // 保存后组件固定到页面，飞书已把全局 bitable 绑定到目标表。
       // 这里绝不能再调用 workspace.*（config-only），只用 loadBoundBitable。
-      const loaded = await loadBoundBitable(tableId)
-      setCtx(loaded)
-      setTables(loaded.tables)
-      setTableId(loaded.tableId)
-      setFields(loaded.fields)
-      setLoadFailed(false)
       setConfiguring(false)
-      setResult('配置已保存，插件已固定到页面并绑定该数据表。以后打开可直接导入。')
+      try {
+        const loaded = await loadBoundBitable(tableId)
+        setCtx(loaded)
+        setTables(loaded.tables)
+        setTableId(loaded.tableId)
+        setFields(loaded.fields)
+        setLoadFailed(false)
+        setBindWarning('')
+        setResult('配置已保存，插件已固定到页面并绑定该数据表。以后打开可直接导入。')
+      } catch (caught) {
+        const message = caught instanceof Error ? caught.message : String(caught)
+        setBindWarning(`数据表字段已保存，但实时连接失败：${message}。修复连接后才能执行导入。`)
+        setLoadFailed(false)
+        setResult('配置已保存，数据表字段已固定。')
+      }
     } catch (caught) {
-      setFields([])
-      setLoadFailed(true)
-      setError(caught instanceof Error ? caught.message : String(caught))
+      setError(`保存失败：${caught instanceof Error ? caught.message : String(caught)}`)
     } finally {
       setSaving(false)
     }
-  }, [baseToken, tableId, preview])
+  }, [baseToken, tableId, fields, preview])
 
   const retryBound = useCallback(async () => {
     setError('')
@@ -388,10 +422,13 @@ export default function App() {
       setTableId(loaded.tableId)
       setFields(loaded.fields)
       setLoadFailed(false)
+      setBindWarning('')
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
+      const message = caught instanceof Error ? caught.message : String(caught)
+      if (fields.length > 0) setBindWarning(`仍然无法连接实时数据表：${message}`)
+      else setError(message)
     }
-  }, [tableId])
+  }, [tableId, fields.length])
 
   async function handleFile(file: File) {
     setError('')
@@ -537,6 +574,12 @@ export default function App() {
       </header>
 
       {error && <p className="error">{error}</p>}
+      {bindWarning && (
+        <div className="notice notice-warn">
+          <span>{bindWarning}</span>
+          <button className="btn btn-ghost" onClick={() => void retryBound()}>重试连接</button>
+        </div>
+      )}
 
       <section className="card">
         <div className="card-title"><span className="step">1</span>目标数据表（已绑定）</div>

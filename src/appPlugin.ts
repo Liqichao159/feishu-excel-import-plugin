@@ -9,9 +9,19 @@ import {
   type ITableMeta,
 } from '@lark-base-open/js-sdk'
 
+/** 精简字段信息：配置态读到后写进 customConfig，运行态无需再调用 config-only API 也能显示真实字段。 */
+export type SavedField = {
+  id: string
+  name: string
+  type: number
+  isPrimary?: boolean
+  property?: unknown
+}
+
 export type SaveConfigOptions = {
   baseToken: string
   tableId: string
+  fields: SavedField[]
 }
 
 export type BitableContext = {
@@ -88,7 +98,11 @@ export async function readConfig(): Promise<SaveConfigOptions | null> {
     const config = await dashboard.getConfig()
     const condition = Array.isArray(config.dataConditions) ? config.dataConditions[0] : config.dataConditions
     if (condition?.tableId) {
-      return { baseToken: condition.baseToken ?? '', tableId: condition.tableId }
+      const rawFields = config.customConfig?.fields
+      const fields = Array.isArray(rawFields)
+        ? (rawFields as SavedField[]).filter((field) => field && typeof field.id === 'string' && typeof field.name === 'string')
+        : []
+      return { baseToken: condition.baseToken ?? '', tableId: condition.tableId, fields }
     }
   } catch {
     // 未配置或运行环境不支持时返回 null
@@ -99,11 +113,12 @@ export async function readConfig(): Promise<SaveConfigOptions | null> {
 /**
  * 保存数据源绑定。保存后飞书把组件固定成页面组件，并按 dataConditions
  * 把全局 bitable 绑定到目标多维表格——之后运行态不需要也不能再调用 workspace.*。
+ * 同时把配置态读到的真实字段写进 customConfig，运行态即使 bitable 读取异常也能显示正确字段。
  */
 export async function saveConfig(options: SaveConfigOptions): Promise<boolean> {
   return dashboard.saveConfig({
     dataConditions: [{ baseToken: options.baseToken, tableId: options.tableId }],
-    customConfig: { importerVersion: 3 },
+    customConfig: { importerVersion: 4, fields: options.fields },
   })
 }
 
