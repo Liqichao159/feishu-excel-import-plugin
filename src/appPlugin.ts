@@ -36,8 +36,16 @@ export const PREVIEW_FIELDS = [
   { id: 'fld_amount', name: 'Amount', type: FieldType.Number, isPrimary: false, property: {} },
 ] as unknown as IFieldMeta[]
 
+/**
+ * 只有本机开发服务器才算本地预览。
+ * 飞书会把插件代码部署到 ext.baseopendev.com，这不是本地预览；
+ * 之前的“非飞书域名即预览”判断会把线上插件误判为本地模式，导致
+ * 数据表列表只有演示数据、也没有飞书原生的确认/保存按钮。
+ */
 export function isPreview() {
-  return typeof window !== 'undefined' && !window.location.hostname.endsWith('.feishu.cn') && !window.location.hostname.endsWith('.larksuite.com') && !window.location.hostname.endsWith('.app.workbuddy.host')
+  if (typeof window === 'undefined') return false
+  const host = window.location.hostname.toLowerCase()
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.app.workbuddy.host')
 }
 
 export function currentState(): DashboardState {
