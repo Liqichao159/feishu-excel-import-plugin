@@ -189,11 +189,14 @@ export default function App() {
       }
       const configuringNow = isConfiguring()
       if (alive) setConfiguring(configuringNow)
-      try {
-        const list = await listBases()
-        if (alive) setBases(list)
-      } catch (caught) {
-        if (alive) setError(`读取多维表格列表失败：${caught instanceof Error ? caught.message : String(caught)}`)
+      // listBases() 只能在配置态调用；View 态（组件已固定到页面）调用会被飞书拒绝。
+      if (configuringNow) {
+        try {
+          const list = await listBases()
+          if (alive) setBases(list)
+        } catch (caught) {
+          if (alive) setError(`读取多维表格列表失败：${caught instanceof Error ? caught.message : String(caught)}`)
+        }
       }
       if (!configuringNow) {
         try {

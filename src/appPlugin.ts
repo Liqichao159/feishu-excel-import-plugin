@@ -1,5 +1,6 @@
 import {
   workspace,
+  bitable,
   dashboard,
   DashboardState,
   FieldType,
@@ -61,6 +62,11 @@ export function isConfiguring(): boolean {
   }
 }
 
+/**
+ * 只有在配置态（Create/Config）才能列出所有可访问的多维表格。
+ * 组件固定到应用页面后是 View 态，飞书会拒绝这个 API 并抛
+ * "this api is only supported in config mode"，所以调用方必须在配置态才调用。
+ */
 export async function listBases(): Promise<IBaseInfo[]> {
   const result = await workspace.getBaseList({})
   return result.base_list
@@ -93,9 +99,17 @@ export async function saveConfig(options: SaveConfigOptions): Promise<boolean> {
   })
 }
 
-/** 根据 baseToken + tableId 拿到可写记录的数据表上下文 */
+/**
+ * 拿到可写记录的数据表上下文。
+ *
+ * 关键：飞书应用插件在「配置态」(Create/Config) 可以用 workspace.getBitable(token)
+ * 任意切换数据源；但组件固定到页面后进入「View 态」，这个 API 会被拒绝并抛
+ * "this api is only supported in config mode"。View 态必须用全局 bitable.base——
+ * 它已经由飞书根据保存的 dataConditions 自动绑定到目标多维表格。
+ */
 export async function loadBitable(options: SaveConfigOptions): Promise<BitableContext> {
-  const app = await workspace.getBitable(options.baseToken)
+  const configuring = isConfiguring()
+  const app = configuring ? await workspace.getBitable(options.baseToken) : bitable
   if (!app) throw new Error('无法访问该多维表格，请确认已授权给当前应用')
   const tableList = await app.base.getTableMetaList()
   const tables = tableList as ITableMeta[]
