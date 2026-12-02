@@ -4,10 +4,11 @@ import * as XLSX from 'xlsx'
 import {
   PREVIEW_FIELDS,
   PREVIEW_TABLES,
-  isConfiguring,
   isPreview,
   listBases,
-  loadBitable,
+  listFieldsInBase,
+  listTablesInBase,
+  loadBoundBitable,
   readConfig,
   saveConfig,
   type BitableContext,
@@ -176,7 +177,7 @@ export default function App() {
   const [result, setResult] = useState('')
   const [error, setError] = useState('')
 
-  // 启动时：本地预览直接进导入页；飞书内先判断状态并读取已保存配置
+  // 启动时：本地预览直接进导入页；飞书内先用「是否已有保存配置」判断，避免依赖易失的状态判断。
   useEffect(() => {
     let alive = true
     async function boot() {
@@ -187,29 +188,20 @@ export default function App() {
         }
         return
       }
-      const configuringNow = isConfiguring()
-      if (alive) setConfiguring(configuringNow)
-      // listBases() 只能在配置态调用；View 态（组件已固定到页面）调用会被飞书拒绝。
-      if (configuringNow) {
-        try {
-          const list = await listBases()
-          if (alive) setBases(list)
-        } catch (caught) {
-          if (alive) setError(`读取多维表格列表失败：${caught instanceof Error ? caught.message : String(caught)}`)
-        }
+
+      // 先读配置：读得到 = 组件已固定并绑定数据源（运行态）；读不到 = 还没配置（配置态）。
+      let saved: Awaited<ReturnType<typeof readConfig>> = null
+      try {
+        saved = await readConfig()
+      } catch {
+        saved = null
       }
-      if (!configuringNow) {
+      if (!alive) return
+
+      if (saved) {
+        // 运行态：全局 bitable 已由飞书绑定到配置时选中的表格，绝不调用 workspace.*。
         try {
-          const saved = await readConfig()
-          if (!alive) return
-          if (!saved) {
-            setConfiguring(true)
-            setError('插件尚未配置数据源，请先选择多维表格和数据表并保存。')
-            setBooted(true)
-            return
-          }
-          setBaseToken(saved.baseToken)
-          const loaded = await loadBitable(saved)
+          const loaded = await loadBoundBitable(saved.tableId)
           if (!alive) return
           setCtx(loaded)
           setTables(loaded.tables)
@@ -218,9 +210,18 @@ export default function App() {
           setConfiguring(false)
         } catch (caught) {
           if (alive) {
-            setError(`加载数据源失败：${caught instanceof Error ? caught.message : String(caught)}，请重新选择数据源。`)
-            setConfiguring(true)
+            setError(`读取已绑定的数据表失败：${caught instanceof Error ? caught.message : String(caught)}`)
+            setConfiguring(false)
           }
+        }
+      } else {
+        // 配置态：只有这里才能调用 workspace.getBaseList 列出多维表格。
+        setConfiguring(true)
+        try {
+          const list = await listBases()
+          if (alive) setBases(list)
+        } catch (caught) {
+          if (alive) setError(`读取多维表格列表失败：${caught instanceof Error ? caught.message : String(caught)}`)
         }
       }
       if (alive) setBooted(true)
@@ -229,47 +230,44 @@ export default function App() {
     return () => { alive = false }
   }, [preview])
 
-  // 创建/配置状态：选定 base 后加载其数据表
+  // 配置态：选定 base 后，用 config-only 的 workspace API 加载其数据表
   useEffect(() => {
     let alive = true
     async function loadTables() {
       if (preview || !configuring || !baseToken) return
       try {
-        const loaded = await loadBitable({ baseToken, tableId: '' })
+        const list = await listTablesInBase(baseToken)
         if (!alive) return
-        setTables(loaded.tables)
-        setTableId(loaded.tableId)
-        setFields(loaded.fields)
+        setTables(list)
+        const nextId = list.some((t) => t.id === tableId) ? tableId : list[0]?.id ?? ''
+        setTableId(nextId)
+        if (nextId) {
+          const fieldList = await listFieldsInBase(baseToken, nextId)
+          if (alive) setFields(fieldList)
+        }
       } catch (caught) {
         if (alive) setError(`读取数据表失败：${caught instanceof Error ? caught.message : String(caught)}`)
       }
     }
     void loadTables()
     return () => { alive = false }
-  }, [baseToken, configuring, preview])
+  }, [baseToken, configuring, preview])  // tableId 故意不进依赖，避免选中后重复拉取
 
-  // 展示状态：切换数据表时更新字段
+  // 配置态：切换数据表时更新字段预览
   useEffect(() => {
     let alive = true
     async function loadFields() {
-      if (preview || configuring) return
-      if (ctx && tableId === ctx.tableId) {
-        setFields(ctx.fields)
-        return
-      }
-      if (!baseToken || !tableId) return
+      if (preview || !configuring || !baseToken || !tableId) return
       try {
-        const loaded = await loadBitable({ baseToken, tableId })
-        if (!alive) return
-        setCtx(loaded)
-        setFields(loaded.fields)
+        const fieldList = await listFieldsInBase(baseToken, tableId)
+        if (alive) setFields(fieldList)
       } catch (caught) {
         if (alive) setError(`读取字段失败：${caught instanceof Error ? caught.message : String(caught)}`)
       }
     }
     void loadFields()
     return () => { alive = false }
-  }, [tableId, baseToken, configuring, preview, ctx])
+  }, [tableId, baseToken, configuring, preview])
 
   const writableFields = useMemo(() => fields.filter((field) => !READ_ONLY_TYPES.has(Number(field.type))), [fields])
 
@@ -341,11 +339,15 @@ export default function App() {
     try {
       const ok = await saveConfig({ baseToken, tableId })
       if (!ok) throw new Error('飞书拒绝了配置保存')
-      const loaded = await loadBitable({ baseToken, tableId })
+      // 保存后组件固定到页面，飞书已把全局 bitable 绑定到目标表。
+      // 这里绝不能再调用 workspace.*（config-only），只用 loadBoundBitable。
+      const loaded = await loadBoundBitable(tableId)
       setCtx(loaded)
+      setTables(loaded.tables)
+      setTableId(loaded.tableId)
       setFields(loaded.fields)
       setConfiguring(false)
-      setResult('配置已保存，插件已添加到应用页面。现在可以上传 Excel 导入数据了。')
+      setResult('配置已保存，插件已固定到页面并绑定该数据表。以后打开可直接导入。')
     } catch (caught) {
       setError(`保存失败：${caught instanceof Error ? caught.message : String(caught)}`)
     } finally {
@@ -479,13 +481,12 @@ export default function App() {
       {error && <p className="error">{error}</p>}
 
       <section className="card">
-        <div className="card-title"><span className="step">1</span>选择目标数据表</div>
-        <select value={tableId} onChange={(event) => setTableId(event.target.value)}>
-          {tables.map((table) => (
-            <option key={table.id} value={table.id}>{table.name}</option>
-          ))}
-        </select>
-        <p className="hint">插件会把数据写入这张表；自动编号、公式等系统字段会自动跳过。</p>
+        <div className="card-title"><span className="step">1</span>目标数据表（已绑定）</div>
+        <div className="bound-table">
+          <strong>{ctx?.tableName || tables.find((table) => table.id === tableId)?.name || '已绑定的数据表'}</strong>
+          <span className="badge">固定不可修改</span>
+        </div>
+        <p className="hint">这张表已在添加插件时选定并固定。如需更换，请删除该组件后重新添加并选择。</p>
       </section>
 
       <section className="card">
