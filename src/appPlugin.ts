@@ -115,15 +115,39 @@ export async function saveConfig(options: SaveConfigOptions): Promise<boolean> {
  * 抛 "this api is only supported in config mode"。
  */
 export async function loadBoundBitable(tableId?: string): Promise<BitableContext> {
-  const tables = (await bitable.base.getTableMetaList()) as ITableMeta[]
-  const targetId = tableId && tables.some((t) => t.id === tableId) ? tableId : tables[0]?.id
+  const base = bitable?.base
+  if (!base) throw new Error('飞书尚未把数据表绑定到当前组件，请删除组件后重新添加并在添加时选择数据表')
+
+  let tables: ITableMeta[] = []
+  try {
+    tables = (await base.getTableMetaList()) as ITableMeta[]
+  } catch (caught) {
+    throw new Error(`读取绑定数据表列表失败：${caught instanceof Error ? caught.message : String(caught)}`)
+  }
+
+  // 优先使用配置时保存的 tableId；列表为空时也尝试直接用它取表，避免因列表接口受限而失败。
+  const targetId = tableId && tables.some((t) => t.id === tableId) ? tableId : tables[0]?.id ?? tableId
   if (!targetId) throw new Error('当前绑定的多维表格里没有可写的数据表')
-  const table = await bitable.base.getTable(targetId)
-  const fields = (await table.getFieldMetaList()) as IFieldMeta[]
+
+  let table
+  try {
+    table = await base.getTable(targetId)
+  } catch (caught) {
+    throw new Error(`打开数据表失败：${caught instanceof Error ? caught.message : String(caught)}`)
+  }
+
+  let fields: IFieldMeta[]
+  try {
+    fields = (await table.getFieldMetaList()) as IFieldMeta[]
+  } catch (caught) {
+    throw new Error(`读取数据表字段失败：${caught instanceof Error ? caught.message : String(caught)}`)
+  }
+  if (fields.length === 0) throw new Error('所选数据表没有字段，请先在多维表格中创建字段')
+
   return {
     baseToken: '',
     tableId: targetId,
-    tableName: tables.find((t) => t.id === targetId)?.name ?? '',
+    tableName: tables.find((t) => t.id === targetId)?.name ?? '已绑定的数据表',
     tables,
     fields,
     addRecords: (records) => table.addRecords(records as never),

@@ -191,6 +191,16 @@ input:focus {
   gap: 8px;
 }
 
+.mapping-row-readonly {
+  opacity: 0.6;
+}
+
+.mapping-row-readonly select:disabled {
+  color: #8f959e;
+  background: #f5f6f7;
+  cursor: not-allowed;
+}
+
 .mapping-field {
   display: flex;
   align-items: center;

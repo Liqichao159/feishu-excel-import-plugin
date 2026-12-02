@@ -72,6 +72,20 @@ function toText(value: unknown): string {
   return String(value).trim()
 }
 
+function normalizeHeader(text: string) {
+  return text.toLowerCase().replace(/[\s_\-()（）/\\.、，,]/g, '')
+}
+
+/** 首次上传文件时按列名自动匹配一次，用户仍可手动调整。 */
+function autoMatchMapping(headers: string[], writableFields: IFieldMeta[]) {
+  const next: Record<string, number | ''> = {}
+  writableFields.forEach((field) => {
+    const index = headers.findIndex((header) => normalizeHeader(header) === normalizeHeader(field.name))
+    if (index >= 0) next[field.id] = index
+  })
+  return next
+}
+
 function findOption(options: { id: string; name: string }[] | undefined, value: string) {
   if (!options) return undefined
   const target = value.trim().toLowerCase()
@@ -161,8 +175,10 @@ export default function App() {
   const [baseToken, setBaseToken] = useState('')
   const [tables, setTables] = useState<ITableMeta[]>(preview ? PREVIEW_TABLES : [])
   const [tableId, setTableId] = useState(preview ? 'demo' : '')
-  const [fields, setFields] = useState<IFieldMeta[]>(PREVIEW_FIELDS)
+  // 线上绝不预置演示字段：字段只能来自已绑定的数据表，读取失败时保持为空并明确报错。
+  const [fields, setFields] = useState<IFieldMeta[]>(preview ? PREVIEW_FIELDS : [])
   const [ctx, setCtx] = useState<BitableContext | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
 
   const [saving, setSaving] = useState(false)
   const [booted, setBooted] = useState(false)
@@ -207,10 +223,13 @@ export default function App() {
           setTables(loaded.tables)
           setTableId(loaded.tableId)
           setFields(loaded.fields)
+          setLoadFailed(false)
           setConfiguring(false)
         } catch (caught) {
           if (alive) {
-            setError(`读取已绑定的数据表失败：${caught instanceof Error ? caught.message : String(caught)}`)
+            setFields([])
+            setLoadFailed(true)
+            setError(caught instanceof Error ? caught.message : String(caught))
             setConfiguring(false)
           }
         }
@@ -300,8 +319,10 @@ export default function App() {
     } catch {
       // ignore corrupted local template
     }
-    setMapping({})
-    setTemplateNotice('')
+    const next = autoMatchMapping(headers, writableFields)
+    setMapping(next)
+    const matched = Object.values(next).filter((value) => value !== '' && value !== undefined).length
+    setTemplateNotice(matched > 0 ? `已按列名自动匹配 ${matched} 个字段，可手动调整后保存为模板` : '')
   }, [headers, tableId, writableFields])
 
   const rowResults = useMemo<RowResult[]>(() => {
@@ -346,14 +367,31 @@ export default function App() {
       setTables(loaded.tables)
       setTableId(loaded.tableId)
       setFields(loaded.fields)
+      setLoadFailed(false)
       setConfiguring(false)
       setResult('配置已保存，插件已固定到页面并绑定该数据表。以后打开可直接导入。')
     } catch (caught) {
-      setError(`保存失败：${caught instanceof Error ? caught.message : String(caught)}`)
+      setFields([])
+      setLoadFailed(true)
+      setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
       setSaving(false)
     }
   }, [baseToken, tableId, preview])
+
+  const retryBound = useCallback(async () => {
+    setError('')
+    try {
+      const loaded = await loadBoundBitable(tableId || undefined)
+      setCtx(loaded)
+      setTables(loaded.tables)
+      setTableId(loaded.tableId)
+      setFields(loaded.fields)
+      setLoadFailed(false)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught))
+    }
+  }, [tableId])
 
   async function handleFile(file: File) {
     setError('')
@@ -420,6 +458,26 @@ export default function App() {
 
   if (!booted) {
     return <div className="plugin"><p className="hint">正在读取飞书数据源…</p></div>
+  }
+
+  // 线上读取真实字段失败时必须阻断导入界面，绝不能展示内置演示字段。
+  if (loadFailed && !preview) {
+    return (
+      <div className="plugin">
+        <header className="plugin-header">
+          <div>
+            <h1>Excel / CSV 批量导入</h1>
+            <p>数据源未就绪</p>
+          </div>
+        </header>
+        <section className="card">
+          <h2>无法读取已绑定数据表的字段</h2>
+          <p className="error">{error}</p>
+          <button className="btn btn-primary" onClick={() => void retryBound()}>重新读取</button>
+          <p className="hint">如果反复失败，请删除该组件后重新添加，并在添加时选择多维表格和数据表。</p>
+        </section>
+      </div>
+    )
   }
 
   if (configuring) {
@@ -507,7 +565,7 @@ export default function App() {
                 {parsed.sheetNames.map((name) => <option key={name} value={name}>{name}</option>)}
               </select>
             </label>
-            <label>表头在第几行
+            <label>表头行（数据从下一行开始）
               <input type="number" min={1} max={20} value={headerRow} onChange={(event) => setHeaderRow(Math.max(1, Number(event.target.value) || 1))} />
             </label>
           </div>
@@ -521,30 +579,38 @@ export default function App() {
             <button className="btn btn-ghost" onClick={saveTemplate} disabled={mappedCount === 0}>保存为模板</button>
           </div>
           {templateNotice && <p className="notice">{templateNotice}</p>}
-          <p className="hint">共识别到 {headers.length} 个 Excel 列、{dataRows.length} 行数据。已映射 {mappedCount} 个字段。</p>
+          <p className="hint">
+            共识别到 {headers.length} 个 Excel 列、{dataRows.length} 行数据；数据从第 2 行开始读取，空白行自动跳过。
+            已显示当前数据表的全部 {fields.length} 个字段，其中 {writableFields.length} 个可写入，已映射 {mappedCount} 个。
+          </p>
           <div className="mapping-list">
-            {writableFields.map((field) => (
-              <div className="mapping-row" key={field.id}>
-                <div className="mapping-field">
-                  <strong>{field.name}</strong>
-                  <span className="type-tag">{TYPE_LABELS[Number(field.type)] || '字段'}</span>
+            {fields.map((field) => {
+              const writable = !READ_ONLY_TYPES.has(Number(field.type))
+              return (
+                <div className={`mapping-row${writable ? '' : ' mapping-row-readonly'}`} key={field.id}>
+                  <div className="mapping-field">
+                    <strong>{field.name}</strong>
+                    <span className="type-tag">{TYPE_LABELS[Number(field.type)] || '字段'}</span>
+                    {!writable && <span className="badge">系统字段</span>}
+                  </div>
+                  <span className="arrow">←</span>
+                  <select
+                    value={writable ? mapping[field.id] ?? '' : ''}
+                    disabled={!writable}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      setMapping((previous) => ({ ...previous, [field.id]: value === '' ? '' : Number(value) }))
+                    }}
+                  >
+                    <option value="">{writable ? '不导入' : '不可写入'}</option>
+                    {writable && headers.map((header, index) => <option key={`${header}-${index}`} value={index}>{header}</option>)}
+                  </select>
                 </div>
-                <span className="arrow">←</span>
-                <select
-                  value={mapping[field.id] ?? ''}
-                  onChange={(event) => {
-                    const value = event.target.value
-                    setMapping((previous) => ({ ...previous, [field.id]: value === '' ? '' : Number(value) }))
-                  }}
-                >
-                  <option value="">不导入</option>
-                  {headers.map((header, index) => <option key={`${header}-${index}`} value={index}>{header}</option>)}
-                </select>
-              </div>
-            ))}
+              )
+            })}
           </div>
           {fields.length > writableFields.length && (
-            <p className="hint">{fields.length - writableFields.length} 个系统字段（自动编号/公式等）已自动排除。</p>
+            <p className="hint">{fields.length - writableFields.length} 个系统字段（自动编号/公式等）不可写入，已置灰。</p>
           )}
         </section>
       )}
