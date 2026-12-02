@@ -21,7 +21,7 @@ export type SavedField = {
 export type SaveConfigOptions = {
   baseToken: string
   tableId: string
-  fields: SavedField[]
+  fields?: SavedField[]
 }
 
 export type BitableContext = {
@@ -116,9 +116,11 @@ export async function readConfig(): Promise<SaveConfigOptions | null> {
  * 同时把配置态读到的真实字段写进 customConfig，运行态即使 bitable 读取异常也能显示正确字段。
  */
 export async function saveConfig(options: SaveConfigOptions): Promise<boolean> {
+  // 注意：customConfig 只放极轻量数据。飞书对 customConfig 有大小限制，
+  // 把整表字段（尤其带 property 的单选/多选选项）写进去会导致「添加图表失败」。
   return dashboard.saveConfig({
     dataConditions: [{ baseToken: options.baseToken, tableId: options.tableId }],
-    customConfig: { importerVersion: 4, fields: options.fields },
+    customConfig: { importerVersion: 5 },
   })
 }
 
