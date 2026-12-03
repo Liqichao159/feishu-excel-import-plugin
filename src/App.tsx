@@ -221,7 +221,7 @@ export default function App() {
         setTableId(saved.tableId)
         setConfiguring(false)
         try {
-          const loaded = await loadBoundBitable(saved.tableId)
+          const loaded = await loadBoundBitable(saved.tableId, saved.tableName)
           if (!alive) return
           setCtx(loaded)
           setTables(loaded.tables)
@@ -361,13 +361,14 @@ export default function App() {
     }
     setSaving(true)
     try {
-      // customConfig 只保存轻量版本号；字段在配置态预览、运行态实时读取，不写入配置。
-      const ok = await saveConfig({ baseToken, tableId })
+      // customConfig 只保存轻量版本号与表名；字段在运行态实时读取，不写入配置。
+      const selectedName = tables.find((t) => t.id === tableId)?.name ?? ''
+      const ok = await saveConfig({ baseToken, tableId, tableName: selectedName })
       if (!ok) throw new Error('飞书拒绝了配置保存')
       // 保存后组件固定到页面，飞书已把全局 bitable 绑定到目标表。
       // 这里绝不能再调用 workspace.*（config-only），只用 loadBoundBitable。
       setConfiguring(false)
-      const loaded = await loadBoundBitable(tableId)
+      const loaded = await loadBoundBitable(tableId, selectedName)
       setCtx(loaded)
       setTables(loaded.tables)
       setTableId(loaded.tableId)
@@ -382,12 +383,12 @@ export default function App() {
     } finally {
       setSaving(false)
     }
-  }, [baseToken, tableId, preview])
+  }, [baseToken, tableId, tables, preview])
 
   const retryBound = useCallback(async () => {
     setError('')
     try {
-      const loaded = await loadBoundBitable(tableId || undefined)
+      const loaded = await loadBoundBitable(tableId || undefined, ctx?.tableName)
       setCtx(loaded)
       setTables(loaded.tables)
       setTableId(loaded.tableId)
@@ -399,7 +400,7 @@ export default function App() {
       if (fields.length > 0) setBindWarning(`仍然无法连接实时数据表：${message}`)
       else setError(message)
     }
-  }, [tableId, fields.length])
+  }, [tableId, ctx?.tableName, fields.length])
 
   async function handleFile(file: File) {
     setError('')

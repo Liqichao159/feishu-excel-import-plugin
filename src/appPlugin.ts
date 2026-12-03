@@ -9,19 +9,10 @@ import {
   type ITableMeta,
 } from '@lark-base-open/js-sdk'
 
-/** 精简字段信息：配置态读到后写进 customConfig，运行态无需再调用 config-only API 也能显示真实字段。 */
-export type SavedField = {
-  id: string
-  name: string
-  type: number
-  isPrimary?: boolean
-  property?: unknown
-}
-
 export type SaveConfigOptions = {
   baseToken: string
   tableId: string
-  fields?: SavedField[]
+  tableName?: string
 }
 
 export type BitableContext = {
@@ -98,11 +89,8 @@ export async function readConfig(): Promise<SaveConfigOptions | null> {
     const config = await dashboard.getConfig()
     const condition = Array.isArray(config.dataConditions) ? config.dataConditions[0] : config.dataConditions
     if (condition?.tableId) {
-      const rawFields = config.customConfig?.fields
-      const fields = Array.isArray(rawFields)
-        ? (rawFields as SavedField[]).filter((field) => field && typeof field.id === 'string' && typeof field.name === 'string')
-        : []
-      return { baseToken: condition.baseToken ?? '', tableId: condition.tableId, fields }
+      const tableName = typeof config.customConfig?.tableName === 'string' ? config.customConfig.tableName : ''
+      return { baseToken: condition.baseToken ?? '', tableId: condition.tableId, tableName }
     }
   } catch {
     // 未配置或运行环境不支持时返回 null
@@ -120,35 +108,27 @@ export async function saveConfig(options: SaveConfigOptions): Promise<boolean> {
   // 把整表字段（尤其带 property 的单选/多选选项）写进去会导致「添加图表失败」。
   return dashboard.saveConfig({
     dataConditions: [{ baseToken: options.baseToken, tableId: options.tableId }],
-    customConfig: { importerVersion: 5 },
+    customConfig: { importerVersion: 6, tableName: options.tableName ?? '' },
   })
 }
 
 /* -------------------- 仅运行态可调用（全局 bitable 已绑定目标表格） -------------------- */
 
 /**
- * 运行态专用：全局 bitable 已经是用户配置时选中的多维表格。
- * 这里绝不调用 workspace.getBaseList / workspace.getBitable —— 它们在 View 态会被宿主拒绝，
- * 抛 "this api is only supported in config mode"。
+ * 运行态专用：全局 bitable 已经是用户配置时选中的多维表格，tableId 也已随配置保存。
+ *
+ * 关键：绝对不能调用 base.getTableMetaList() —— 这个接口在 View 运行态被宿主禁止，
+ * 会抛 "this api is only supported in config mode"。运行态直接用配置里的 tableId
+ * 打开表、读字段、写记录即可，这三个接口是插件运行的基础能力，View 态完全可用。
  */
-export async function loadBoundBitable(tableId?: string): Promise<BitableContext> {
+export async function loadBoundBitable(tableId?: string, tableName?: string): Promise<BitableContext> {
   const base = bitable?.base
   if (!base) throw new Error('飞书尚未把数据表绑定到当前组件，请删除组件后重新添加并在添加时选择数据表')
-
-  let tables: ITableMeta[] = []
-  try {
-    tables = (await base.getTableMetaList()) as ITableMeta[]
-  } catch (caught) {
-    throw new Error(`读取绑定数据表列表失败：${caught instanceof Error ? caught.message : String(caught)}`)
-  }
-
-  // 优先使用配置时保存的 tableId；列表为空时也尝试直接用它取表，避免因列表接口受限而失败。
-  const targetId = tableId && tables.some((t) => t.id === tableId) ? tableId : tables[0]?.id ?? tableId
-  if (!targetId) throw new Error('当前绑定的多维表格里没有可写的数据表')
+  if (!tableId) throw new Error('未找到已绑定的数据表，请删除组件后重新添加，并在添加时选择数据表')
 
   let table
   try {
-    table = await base.getTable(targetId)
+    table = await base.getTable(tableId)
   } catch (caught) {
     throw new Error(`打开数据表失败：${caught instanceof Error ? caught.message : String(caught)}`)
   }
@@ -161,10 +141,14 @@ export async function loadBoundBitable(tableId?: string): Promise<BitableContext
   }
   if (fields.length === 0) throw new Error('所选数据表没有字段，请先在多维表格中创建字段')
 
+  // 运行态不需要列全表；只构造当前绑定表这一项，供界面只读展示。
+  const name = tableName || '已绑定的数据表'
+  const tables: ITableMeta[] = [{ id: tableId, name, isSync: false }]
+
   return {
     baseToken: '',
-    tableId: targetId,
-    tableName: tables.find((t) => t.id === targetId)?.name ?? '已绑定的数据表',
+    tableId,
+    tableName: name,
     tables,
     fields,
     addRecords: (records) => table.addRecords(records as never),
