@@ -9,11 +9,32 @@ import {
   type ITableMeta,
 } from '@lark-base-open/js-sdk'
 
+/** 选项来源：从某个多维表格的数据表某一列读取去重值，作为管理员下拉可选的值。 */
+export type OptionSource = {
+  baseToken: string
+  tableName: string
+  tableId: string
+  fieldId: string
+  fieldName: string
+}
+
+/** 字段映射模板，存进组件 customConfig（云端共享）。保持轻量：字段 id + 列索引/短字符串/来源。 */
+export type SavedMapping = {
+  columns: Record<string, number | ''>
+  fixedMode: Record<string, boolean>
+  fixedValues: Record<string, string>
+  sampleHeaders: string[]
+  optionSources: Record<string, OptionSource>
+}
+
 export type SaveConfigOptions = {
   baseToken: string
   tableId: string
   tableName?: string
+  template?: SavedMapping | null
 }
+
+export type LoadedConfig = SaveConfigOptions & { template: SavedMapping | null }
 
 export type BitableContext = {
   baseToken: string
@@ -78,19 +99,63 @@ export async function listFieldsInBase(baseToken: string, tableId: string): Prom
   return (await table.getFieldMetaList()) as IFieldMeta[]
 }
 
+/**
+ * 读取指定多维表格 / 数据表 / 列的去重值，供管理员在配置模板时做下拉选择。
+ * 用 config-only 的 workspace API，只能在配置态（管理员编辑组件）调用。
+ * 以字符串形式分页读取，去重后过滤空值，最多取 5000 个选项。
+ */
+export async function readColumnDistinctValues(
+  baseToken: string,
+  tableId: string,
+  fieldId: string,
+): Promise<string[]> {
+  const app = await workspace.getBitable(baseToken)
+  if (!app) throw new Error('无法访问该多维表格，请确认已授权给当前应用')
+  const table = await app.base.getTable(tableId)
+  const field = await table.getField(fieldId)
+  const seen = new Set<string>()
+  let pageToken: number | undefined
+  do {
+    const page = await field.getFieldValueListByPage({
+      pageSize: 200,
+      stringValue: true,
+      ...(pageToken !== undefined ? { pageToken } : {}),
+    })
+    for (const item of page.fieldValues) {
+      const raw = item.value
+      const text = typeof raw === 'string' ? raw.trim() : ''
+      if (text) seen.add(text)
+      if (seen.size >= 5000) break
+    }
+    pageToken = seen.size >= 5000 ? undefined : page.hasMore ? page.pageToken : undefined
+  } while (pageToken)
+  return [...seen].slice(0, 5000)
+}
+
 /* -------------------- 配置读写 -------------------- */
 
 /**
  * 读取已保存的数据源绑定。
  * 注意 SDK 里 IDataCondition.baseToken 是可选字段，运行态可能只回传 tableId。
  */
-export async function readConfig(): Promise<SaveConfigOptions | null> {
+export async function readConfig(): Promise<LoadedConfig | null> {
   try {
     const config = await dashboard.getConfig()
     const condition = Array.isArray(config.dataConditions) ? config.dataConditions[0] : config.dataConditions
     if (condition?.tableId) {
       const tableName = typeof config.customConfig?.tableName === 'string' ? config.customConfig.tableName : ''
-      return { baseToken: condition.baseToken ?? '', tableId: condition.tableId, tableName }
+      const savedBaseToken = typeof config.customConfig?.baseToken === 'string' ? config.customConfig.baseToken : ''
+      const rawTemplate = config.customConfig?.template as SavedMapping | undefined
+      const template = rawTemplate && typeof rawTemplate === 'object' && rawTemplate.columns
+        ? {
+            columns: rawTemplate.columns ?? {},
+            fixedMode: rawTemplate.fixedMode ?? {},
+            fixedValues: rawTemplate.fixedValues ?? {},
+            sampleHeaders: rawTemplate.sampleHeaders ?? [],
+            optionSources: rawTemplate.optionSources ?? {},
+          }
+        : null
+      return { baseToken: condition.baseToken ?? savedBaseToken, tableId: condition.tableId, tableName, template }
     }
   } catch {
     // 未配置或运行环境不支持时返回 null
@@ -104,11 +169,17 @@ export async function readConfig(): Promise<SaveConfigOptions | null> {
  * 同时把配置态读到的真实字段写进 customConfig，运行态即使 bitable 读取异常也能显示正确字段。
  */
 export async function saveConfig(options: SaveConfigOptions): Promise<boolean> {
-  // 注意：customConfig 只放极轻量数据。飞书对 customConfig 有大小限制，
+  // 注意：customConfig 只放轻量数据。飞书对 customConfig 有大小限制，
   // 把整表字段（尤其带 property 的单选/多选选项）写进去会导致「添加图表失败」。
+  // 这里只写字段 id + 列索引/短字符串 + 样例表头名，不含字段 property，体积很小。
   return dashboard.saveConfig({
     dataConditions: [{ baseToken: options.baseToken, tableId: options.tableId }],
-    customConfig: { importerVersion: 6, tableName: options.tableName ?? '' },
+    customConfig: {
+      importerVersion: 8,
+      tableName: options.tableName ?? '',
+      baseToken: options.baseToken ?? '',
+      template: options.template ?? null,
+    },
   })
 }
 

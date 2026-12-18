@@ -259,6 +259,88 @@ input:focus {
   color: #1456cb;
 }
 
+.badge-viewer {
+  background: #f0f1f3;
+  color: #646a73;
+}
+
+.notice-lock {
+  color: #1456cb;
+  background: #f0f5ff;
+  border-color: #c9d9ff;
+  margin-bottom: 12px;
+}
+
+.fixed-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.option-chosen {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.option-label {
+  font-size: 11px;
+  color: #8f959e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option-value {
+  font-size: 13px;
+  font-weight: 550;
+  color: #1f2329;
+  padding: 8px 10px;
+  background: #f7f8fa;
+  border: 1px solid #e5e6eb;
+  border-radius: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option-config {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.btn-mini {
+  align-self: flex-start;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #dee0e3;
+  border-radius: 6px;
+  background: #fff;
+  color: #3370ff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.btn-mini:hover {
+  border-color: #3370ff;
+  background: #f5f8ff;
+}
+
+.option-pickers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.option-pickers select {
+  height: 32px;
+  font-size: 12px;
+}
+
 .mapping-row-readonly {
   opacity: 0.6;
 }
