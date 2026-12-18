@@ -28,6 +28,13 @@ type RowResult = {
   errors: string[]
 }
 
+/** 字段映射模板：列映射 + 固定值配置。旧模板只有 columns 对象，读取时兼容。 */
+type SavedMapping = {
+  columns: Record<string, number | ''>
+  fixedMode: Record<string, boolean>
+  fixedValues: Record<string, string>
+}
+
 const READ_ONLY_TYPES = new Set<number>([
   FieldType.AutoNumber,
   FieldType.Formula,
@@ -64,6 +71,26 @@ const TYPE_LABELS: Record<number, string> = {
 
 function templateKey(tableId: string, headers: string[]) {
   return `excel-import-plugin:${tableId}:${headers.join('\u001f')}`
+}
+
+/** 读取映射模板，兼容只有列映射对象的旧格式。 */
+function readMappingTemplate(raw: string | null): SavedMapping {
+  const empty: SavedMapping = { columns: {}, fixedMode: {}, fixedValues: {} }
+  if (!raw) return empty
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && 'columns' in parsed) {
+      return {
+        columns: (parsed.columns ?? {}) as Record<string, number | ''>,
+        fixedMode: (parsed.fixedMode ?? {}) as Record<string, boolean>,
+        fixedValues: (parsed.fixedValues ?? {}) as Record<string, string>,
+      }
+    }
+    // 旧格式：整个对象就是 columns
+    return { ...empty, columns: parsed as Record<string, number | ''> }
+  } catch {
+    return empty
+  }
 }
 
 function toText(value: unknown): string {
@@ -187,6 +214,9 @@ export default function App() {
   const [parsed, setParsed] = useState<ParsedFile | null>(null)
   const [headerRow, setHeaderRow] = useState(1)
   const [mapping, setMapping] = useState<Record<string, number | ''>>({})
+  // 固定值模式：字段 id -> 是否启用；启用后该字段不取 Excel 列，所有行填同一固定值。
+  const [fixedMode, setFixedMode] = useState<Record<string, boolean>>({})
+  const [fixedValues, setFixedValues] = useState<Record<string, string>>({})
   const [templateNotice, setTemplateNotice] = useState('')
   const [skipInvalid, setSkipInvalid] = useState(true)
   const [importing, setImporting] = useState(false)
@@ -306,44 +336,68 @@ export default function App() {
 
   useEffect(() => {
     if (!parsed || headers.length === 0) return
-    try {
-      const raw = localStorage.getItem(templateKey(tableId, headers))
-      if (raw) {
-        const saved = JSON.parse(raw) as Record<string, number | ''>
-        const next: Record<string, number | ''> = {}
-        writableFields.forEach((field) => {
-          const column = saved[field.id]
-          if (typeof column === 'number' && column < headers.length) next[field.id] = column
-        })
-        setMapping(next)
-        setTemplateNotice('已自动套用这套表头上次保存的映射模板')
-        return
-      }
-    } catch {
-      // ignore corrupted local template
+    const raw = localStorage.getItem(templateKey(tableId, headers))
+    const saved = readMappingTemplate(raw)
+    if (raw) {
+      const next: Record<string, number | ''> = {}
+      const nextFixedMode: Record<string, boolean> = {}
+      const nextFixedValues: Record<string, string> = {}
+      writableFields.forEach((field) => {
+        const column = saved.columns[field.id]
+        if (typeof column === 'number' && column < headers.length) next[field.id] = column
+        if (saved.fixedMode[field.id]) {
+          nextFixedMode[field.id] = true
+          nextFixedValues[field.id] = saved.fixedValues[field.id] ?? ''
+        }
+      })
+      setMapping(next)
+      setFixedMode(nextFixedMode)
+      setFixedValues(nextFixedValues)
+      setTemplateNotice('已自动套用这套表头上次保存的映射模板')
+      return
     }
     const next = autoMatchMapping(headers, writableFields)
     setMapping(next)
+    setFixedMode({})
+    setFixedValues({})
     const matched = Object.values(next).filter((value) => value !== '' && value !== undefined).length
     setTemplateNotice(matched > 0 ? `已按列名自动匹配 ${matched} 个字段，可手动调整后保存为模板` : '')
   }, [headers, tableId, writableFields])
+
+  // 固定值字段预先转换一次：所有行共用同一结果，错误也只报一次。
+  const fixedConverted = useMemo<Record<string, { value?: unknown; error?: string }>>(() => {
+    const result: Record<string, { value?: unknown; error?: string }> = {}
+    writableFields.forEach((field) => {
+      if (!fixedMode[field.id]) return
+      result[field.id] = convertValue(fixedValues[field.id] ?? '', field)
+    })
+    return result
+  }, [fixedMode, fixedValues, writableFields])
 
   const rowResults = useMemo<RowResult[]>(() => {
     return dataRows.map((row, index) => {
       const recordFields: Record<string, unknown> = {}
       const errors: string[] = []
       writableFields.forEach((field) => {
-        const column = mapping[field.id]
-        if (column === '' || column === undefined) return
-        const converted = convertValue(row[column], field)
+        let converted: { value?: unknown; error?: string }
+        if (fixedMode[field.id]) {
+          converted = fixedConverted[field.id] ?? {}
+        } else {
+          const column = mapping[field.id]
+          if (column === '' || column === undefined) return
+          converted = convertValue(row[column], field)
+        }
         if (converted.error) errors.push(`第 ${index + 2} 行 · ${field.name}：${converted.error}`)
         if (converted.value !== undefined) recordFields[field.id] = converted.value
       })
       return { index: index + 2, fields: recordFields, errors }
     })
-  }, [dataRows, mapping, writableFields])
+  }, [dataRows, mapping, writableFields, fixedMode, fixedConverted])
 
-  const mappedCount = Object.values(mapping).filter((value) => value !== '' && value !== undefined).length
+  const columnMappedCount = Object.values(mapping).filter((value) => value !== '' && value !== undefined).length
+  const fixedMappedCount = writableFields.filter((field) => fixedMode[field.id]).length
+  const mappedCount = columnMappedCount + fixedMappedCount
+  const isFieldMapped = (field: IFieldMeta) => fixedMode[field.id] || (mapping[field.id] !== '' && mapping[field.id] !== undefined)
   const errorRows = rowResults.filter((row) => row.errors.length > 0)
   const importableRows = skipInvalid
     ? rowResults.filter((row) => row.errors.length === 0 && Object.keys(row.fields).length > 0)
@@ -427,7 +481,8 @@ export default function App() {
 
   function saveTemplate() {
     if (!parsed || headers.length === 0) return
-    localStorage.setItem(templateKey(tableId, headers), JSON.stringify(mapping))
+    const payload: SavedMapping = { columns: mapping, fixedMode, fixedValues }
+    localStorage.setItem(templateKey(tableId, headers), JSON.stringify(payload))
     setTemplateNotice('映射模板已保存在本机浏览器，下次相同表头会自动套用')
   }
 
@@ -601,29 +656,58 @@ export default function App() {
           <div className="mapping-list">
             {fields.map((field) => {
               const writable = !READ_ONLY_TYPES.has(Number(field.type))
+              const useFixed = writable && Boolean(fixedMode[field.id])
               return (
                 <div className={`mapping-row${writable ? '' : ' mapping-row-readonly'}`} key={field.id}>
                   <div className="mapping-field">
                     <strong>{field.name}</strong>
                     <span className="type-tag">{TYPE_LABELS[Number(field.type)] || '字段'}</span>
                     {!writable && <span className="badge">系统字段</span>}
+                    {useFixed && <span className="badge badge-fixed">固定值</span>}
                   </div>
                   <span className="arrow">←</span>
-                  <select
-                    value={writable ? mapping[field.id] ?? '' : ''}
-                    disabled={!writable}
-                    onChange={(event) => {
-                      const value = event.target.value
-                      setMapping((previous) => ({ ...previous, [field.id]: value === '' ? '' : Number(value) }))
-                    }}
-                  >
-                    <option value="">{writable ? '不导入' : '不可写入'}</option>
-                    {writable && headers.map((header, index) => <option key={`${header}-${index}`} value={index}>{header}</option>)}
-                  </select>
+                  <div className="mapping-controls">
+                    {useFixed ? (
+                      <input
+                        type="text"
+                        className="fixed-input"
+                        placeholder="输入固定值，所有行都填这个"
+                        value={fixedValues[field.id] ?? ''}
+                        onChange={(event) => setFixedValues((previous) => ({ ...previous, [field.id]: event.target.value }))}
+                      />
+                    ) : (
+                      <select
+                        value={writable ? mapping[field.id] ?? '' : ''}
+                        disabled={!writable}
+                        onChange={(event) => {
+                          const value = event.target.value
+                          setMapping((previous) => ({ ...previous, [field.id]: value === '' ? '' : Number(value) }))
+                        }}
+                      >
+                        <option value="">{writable ? '不导入' : '不可写入'}</option>
+                        {writable && headers.map((header, index) => <option key={`${header}-${index}`} value={index}>{header}</option>)}
+                      </select>
+                    )}
+                    {writable && (
+                      <button
+                        type="button"
+                        className={`btn btn-toggle${useFixed ? ' btn-toggle-active' : ''}`}
+                        title={useFixed ? '改回从 Excel 列读取' : '改成手填固定值（所有行相同）'}
+                        onClick={() => {
+                          setFixedMode((previous) => ({ ...previous, [field.id]: !useFixed }))
+                        }}
+                      >
+                        {useFixed ? '用列' : '固定值'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )
             })}
           </div>
+          {writableFields.length > 0 && (
+            <p className="hint">每个字段可选「从 Excel 列读取」或点「固定值」手填一个值——填一次，导入的所有行这一列都用它（单选/数字/日期会按字段类型转换并校验）。</p>
+          )}
           {fields.length > writableFields.length && (
             <p className="hint">{fields.length - writableFields.length} 个系统字段（自动编号/公式等）不可写入，已置灰。</p>
           )}
@@ -638,8 +722,8 @@ export default function App() {
               <thead>
                 <tr>
                   <th>行</th>
-                  {writableFields.filter((field) => mapping[field.id] !== '' && mapping[field.id] !== undefined).map((field) => (
-                    <th key={field.id}>{field.name}</th>
+                  {writableFields.filter(isFieldMapped).map((field) => (
+                    <th key={field.id}>{field.name}{fixedMode[field.id] && <span className="type-tag">固定</span>}</th>
                   ))}
                 </tr>
               </thead>
@@ -647,7 +731,7 @@ export default function App() {
                 {rowResults.slice(0, 5).map((row) => (
                   <tr key={row.index}>
                     <td>{row.index}</td>
-                    {writableFields.filter((field) => mapping[field.id] !== '' && mapping[field.id] !== undefined).map((field) => (
+                    {writableFields.filter(isFieldMapped).map((field) => (
                       <td key={field.id}>{displayValue(row.fields[field.id])}</td>
                     ))}
                   </tr>
